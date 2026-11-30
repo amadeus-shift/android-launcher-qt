@@ -717,9 +717,7 @@ LauncherPage {
             Binding {
                 target: springBoard
                 property: "phoneWidgetsPlaceholderTop"
-                value: springBoard.androidWidgetEditMode
-                       ? editModePlaceholder.y + editModePlaceholder.height
-                       : springboardHeader.contentBottomY()
+                value: editModePlaceholder.y + editModePlaceholder.height
             }
 
             function contentBottomY() {
@@ -1488,14 +1486,12 @@ LauncherPage {
         x: mainView.innerSpacing
         y: 0
         width: springBoard.width - mainView.innerSpacing * 2
-        height: Math.max(springboardHeader.contentBottomY(),
-                         implicitHeight + mainView.innerSpacing * 2)
-        topPadding: mainView.innerSpacing * 2
-        bottomPadding: mainView.innerSpacing
+        height: Math.max(springboardHeader.contentBottomY(), implicitHeight)
         text: qsTr("Hold a widget to place it. Drag a widget to move it, or drag its lower corner to resize it. Tap empty space to finish arranging.")
         color: mainView.fontColor
         opacity: 0.8
         wrapMode: Text.WordWrap
+        verticalAlignment: Text.AlignVCenter
         font.pointSize: mainView.smallFontSize
         visible: springBoard.androidWidgetEditMode
     }
