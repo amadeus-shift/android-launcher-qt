@@ -36,6 +36,7 @@ LauncherPage {
     property real phoneAndroidWidgetSpacing: 12
     property real phoneAndroidWidgetMargin: 16
     property real phoneWidgetsPlaceholderTop: 0
+    property real widgetInstructionBottomY: 0
     property int builtInGestureIndex: -1
     property bool builtInGestureResizing: false
     property real builtInGestureStartX: 0
@@ -298,7 +299,8 @@ LauncherPage {
     }
 
     function builtInWidgetSafeMinY() {
-        return phoneWidgetsPlaceholderTop + mainView.innerSpacing
+        return Math.max(phoneWidgetsPlaceholderTop, widgetInstructionBottomY) +
+                mainView.innerSpacing
     }
 
     function builtInWidgetSafeMaxY() {
@@ -757,6 +759,13 @@ LauncherPage {
                 height: Math.max(flickable.height,
                                  Math.max(deleteButton.visible ? deleteButton.implicitHeight : 0,
                                           widgetEditHelpText.implicitHeight))
+
+                Binding {
+                    target: springBoard
+                    property: "widgetInstructionBottomY"
+                    value: widgetEditHelpText.mapToItem(
+                               springBoard, 0, 0).y + widgetEditHelpText.height
+                }
 
                 Flickable {
                     id: flickable
