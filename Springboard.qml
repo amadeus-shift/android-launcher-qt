@@ -419,24 +419,8 @@ LauncherPage {
         return offset
     }
 
-    function builtInWidgetGridHeight() {
-        var columns = builtInWidgetGridColumnCount()
-        var rows = Math.ceil(visibleBuiltInWidgetCount() / columns)
-        var height = 0
-        for (var row = 0; row < rows; row++) {
-            height += builtInWidgetGridRowHeight(row)
-            if (row > 0) height += widgetsFlow.spacing
-        }
-        return height
-    }
-
     function builtInWidgetGridStartY() {
-        var minimum = builtInWidgetGridSafeMinY()
-        var maximum = builtInWidgetGridSafeMaxY()
-        var availableHeight = Math.max(0, maximum - minimum)
-        var maxStart = Math.max(minimum, maximum - builtInWidgetGridHeight())
-        var preferredStart = minimum + availableHeight / 4
-        return snapWidgetCoordinate(preferredStart, minimum, maxStart)
+        return builtInWidgetGridSafeMinY()
     }
 
     function updateBuiltInWidgetBounds(index) {
@@ -470,6 +454,8 @@ LauncherPage {
         builtInGesturePointerY = pointer.y
         builtInGestureResizing = mouse.x >= widget.width - mainView.largeFontSize &&
                                  mouse.y >= widget.height - mainView.largeFontSize
+        AN.SystemDispatcher.dispatch("volla.launcher.androidWidget.builtInGesture",
+                                     {"id": index, "active": true})
     }
 
     function updateBuiltInWidgetGesture(index, mouse) {
@@ -521,6 +507,8 @@ LauncherPage {
     function finishBuiltInWidgetGesture() {
         if (builtInGestureIndex < 0) return
         widgetsSettings.sync()
+        AN.SystemDispatcher.dispatch("volla.launcher.androidWidget.builtInGesture",
+                                     {"id": builtInGestureIndex, "active": false})
         builtInGestureIndex = -1
         builtInGestureResizing = false
     }
@@ -697,6 +685,7 @@ LauncherPage {
     ListView {
         id: listView
         anchors.fill: parent
+        visible: !springBoard.androidWidgetEditMode
         headerPositioning: mainView.backgroundOpacity === 1.0 ? ListView.OverlayHeader : ListView.InlineHeader
 
         onMovementEnded: {
@@ -728,12 +717,13 @@ LauncherPage {
             Binding {
                 target: springBoard
                 property: "phoneWidgetsPlaceholderTop"
-                value: springboardHeader.contentBottomY()
+                value: springBoard.androidWidgetEditMode
+                       ? editModePlaceholder.y + editModePlaceholder.height
+                       : springboardHeader.contentBottomY()
             }
 
             function contentBottomY() {
                 var headerItems = [headline, springboardInputRow, widgetHeaderDivider]
-                if (widgetEditHelpText.visible) headerItems.push(widgetEditHelpText)
                 var bottom = 0
                 for (var i = 0; i < headerItems.length; i++) {
                     var item = headerItems[i]
@@ -819,18 +809,6 @@ LauncherPage {
                     visible: textArea.preeditText !== "" || textArea.text !== ""
                     onClicked: { textArea.text = ""; textArea.focus = false }
                 }
-            }
-
-            Label {
-                id: widgetEditHelpText
-                visible: springBoard.androidWidgetEditMode
-                width: parent.width - mainView.innerSpacing * 2
-                x: mainView.innerSpacing
-                text: qsTr("Hold a widget to place it. Drag a widget to move it, or drag its lower corner to resize it. Tap empty space to finish arranging.")
-                color: mainView.fontColor
-                opacity: 0.8
-                wrapMode: Text.WordWrap
-                font.pointSize: mainView.smallFontSize
             }
 
             Rectangle {
@@ -1503,6 +1481,23 @@ LauncherPage {
                 }
             }
         }
+    }
+
+    Label {
+        id: editModePlaceholder
+        x: mainView.innerSpacing
+        y: 0
+        width: springBoard.width - mainView.innerSpacing * 2
+        height: Math.max(springboardHeader.contentBottomY(),
+                         implicitHeight + mainView.innerSpacing * 2)
+        topPadding: mainView.innerSpacing * 2
+        bottomPadding: mainView.innerSpacing
+        text: qsTr("Hold a widget to place it. Drag a widget to move it, or drag its lower corner to resize it. Tap empty space to finish arranging.")
+        color: mainView.fontColor
+        opacity: 0.8
+        wrapMode: Text.WordWrap
+        font.pointSize: mainView.smallFontSize
+        visible: springBoard.androidWidgetEditMode
     }
 
     Item {

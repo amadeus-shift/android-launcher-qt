@@ -58,6 +58,7 @@ public final class AndroidWidgetHostController {
     private boolean listening;
     private boolean editMode;
     private boolean activityResumed;
+    private int activeBuiltInWidgetId = -1;
     private float pageOffsetDp;
     private String activeLayoutMode = "expanded";
 
@@ -85,6 +86,8 @@ public final class AndroidWidgetHostController {
                 runOnUiThread(() -> setEditMode(Boolean.TRUE.equals(message.get("enabled"))));
             } else if ("volla.launcher.androidWidget.builtInBounds".equals(type)) {
                 runOnUiThread(() -> updateBuiltInWidgetBounds(message));
+            } else if ("volla.launcher.androidWidget.builtInGesture".equals(type)) {
+                runOnUiThread(() -> updateBuiltInGesture(message));
             } else if ("volla.launcher.androidWidget.pageOffset".equals(type)) {
                 runOnUiThread(() -> setPageOffset(getFloat(message, "x", 0f)));
             } else if ("volla.launcher.androidWidget.modalVisibility".equals(type)) {
@@ -324,6 +327,7 @@ public final class AndroidWidgetHostController {
         if (widgetId < 0) return;
         if (!Boolean.TRUE.equals(message.get("visible"))) {
             builtInWidgetBounds.remove(widgetId);
+            refreshWidgetFrameVisibility();
             return;
         }
         float left = dpToPixels(getInt(message, "x", 0) + contentOffsetDp(true));
@@ -331,6 +335,30 @@ public final class AndroidWidgetHostController {
         float right = left + dpToPixels(getInt(message, "width", 0));
         float bottom = top + dpToPixels(getInt(message, "height", 0));
         builtInWidgetBounds.put(widgetId, new RectF(left, top, right, bottom));
+        refreshWidgetFrameVisibility();
+    }
+
+    private void updateBuiltInGesture(Map message) {
+        activeBuiltInWidgetId = Boolean.TRUE.equals(message.get("active"))
+                ? getInt(message, "id", -1) : -1;
+        refreshWidgetFrameVisibility();
+    }
+
+    private void refreshWidgetFrameVisibility() {
+        for (WidgetFrame frame : widgetFrames.values()) {
+            frame.refreshWidgetVisibility();
+        }
+    }
+
+    private boolean isOccludedByActiveBuiltInWidget(int widgetId) {
+        if (activeBuiltInWidgetId < 0) return false;
+        RectF builtInBounds = builtInWidgetBounds.get(activeBuiltInWidgetId);
+        WidgetFrame frame = widgetFrames.get(widgetId);
+        if (builtInBounds == null || frame == null) return false;
+        RectF frameBounds = new RectF(frame.getLeft() + frame.getTranslationX(),
+                frame.getTop(), frame.getRight() + frame.getTranslationX(),
+                frame.getBottom());
+        return RectF.intersects(builtInBounds, frameBounds);
     }
 
     private void updateWidgetLayout(Map message) {
@@ -533,8 +561,10 @@ public final class AndroidWidgetHostController {
     private void setEditMode(boolean enabled) {
         if (editMode == enabled) return;
         editMode = enabled;
+        if (!enabled) activeBuiltInWidgetId = -1;
         for (WidgetFrame frame : widgetFrames.values()) {
             frame.setEditMode(enabled);
+            frame.refreshWidgetVisibility();
         }
         if (overlay != null) overlay.invalidate();
         Map<String, Object> response = new HashMap<>();
@@ -735,8 +765,16 @@ public final class AndroidWidgetHostController {
         }
 
         void setWidgetVisible(boolean visible) {
+            widgetVisible = visible;
+            refreshWidgetVisibility();
+        }
+
+        private boolean widgetVisible;
+
+        void refreshWidgetVisibility() {
             animate().cancel();
-            if (visible) {
+            if (widgetVisible &&
+                    !AndroidWidgetHostController.this.isOccludedByActiveBuiltInWidget(widgetId)) {
                 setAlpha(1f);
                 setVisibility(View.VISIBLE);
             } else {
@@ -955,6 +993,10 @@ public final class AndroidWidgetHostController {
 
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
+                if (isTouchInsideBuiltInWidget(event.getX(), event.getY())) {
+                    blankTapCandidate = false;
+                    return false;
+                }
                 blankTapCandidate = !isTouchInsideWidget(event.getX(), event.getY());
                 blankTapDownX = event.getX();
                 blankTapDownY = event.getY();
@@ -994,6 +1036,15 @@ public final class AndroidWidgetHostController {
             for (RectF bounds : builtInWidgetBounds.values()) {
                 if (x >= bounds.left + pageOffsetPixels &&
                         x < bounds.right + pageOffsetPixels &&
+                        y >= bounds.top && y < bounds.bottom) return true;
+            }
+            return false;
+        }
+
+        private boolean isTouchInsideBuiltInWidget(float x, float y) {
+            for (RectF bounds : builtInWidgetBounds.values()) {
+                if (x >= bounds.left + dpToPixels(pageOffsetDp) &&
+                        x < bounds.right + dpToPixels(pageOffsetDp) &&
                         y >= bounds.top && y < bounds.bottom) return true;
             }
             return false;
