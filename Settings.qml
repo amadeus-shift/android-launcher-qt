@@ -1544,6 +1544,9 @@ LauncherPage {
 
                     property bool menuState: false
                     property var checkboxes: new Array
+                    property int builtInCheckboxCount: widgetsSettingsItem.defaultWidgets.length
+                    property bool widgetButtonLongPress: false
+                    property var androidWidgets: []
 
                     HighlightButton {
                         id: widgetsSettingsItemButton
@@ -1564,6 +1567,58 @@ LauncherPage {
                         }
                     }
 
+                    HighlightButton {
+                        id: androidWidgetButton
+                        flat: true
+                        highlighted: true
+                        visible: widgetsSettingsItemColumn.menuState &&
+                                 Qt.platform.os === "android"
+                        x: mainView.innerSpacing
+                        topPadding: mainView.innerSpacing / 2
+                        leftPadding: mainView.innerSpacing
+                        rightPadding: mainView.innerSpacing
+                        bottomPadding: mainView.innerSpacing / 2
+                        contentItem: Text {
+                            width: parent.width - 2 * mainView.innerSpacing
+                            text: qsTr("Add Android widget")
+                            font.family: regularFont.name
+                            font.pointSize: mainView.mediumFontSize
+                            font.weight: Font.Normal
+                            color: Universal.foreground
+                        }
+                        background: Rectangle {
+                            id: androidWidgetButtonBackground
+                            anchors.fill: parent
+                            color: "transparent"
+                            border.color: Universal.foreground
+                            border.width: 1
+                        }
+                        Accessible.description: qsTr("Long press to arrange widgets")
+                        onPressed: {
+                            androidWidgetButtonBackground.color = mainView.accentColor
+                            widgetsSettingsItemColumn.widgetButtonLongPress = false
+                        }
+                        onReleased: androidWidgetButtonBackground.color = "transparent"
+                        onCanceled: androidWidgetButtonBackground.color = "transparent"
+                        onPressAndHold: {
+                            widgetsSettingsItemColumn.widgetButtonLongPress = true
+                            if (widgetsSettingsItemColumn.androidWidgets.length === 0) return
+                            AN.SystemDispatcher.dispatch(
+                                        "volla.launcher.androidWidget.editMode",
+                                        {"enabled": true})
+                            mainView.currentIndex = mainView.swipeIndex.Springboard
+                        }
+                        onClicked: {
+                            androidWidgetButtonBackground.color = "transparent"
+                            if (widgetsSettingsItemColumn.widgetButtonLongPress) {
+                                widgetsSettingsItemColumn.widgetButtonLongPress = false
+                                return
+                            }
+                            AN.SystemDispatcher.dispatch(
+                                        "volla.launcher.androidWidget.add", {})
+                        }
+                    }
+
                     function createCheckboxes() {
                         for (var i = 0; i < widgetsSettingsItem.defaultWidgets.length; i++) {
                             var component = Qt.createComponent("/Checkbox.qml", widgetsSettingsItemColumn)
@@ -1579,7 +1634,41 @@ LauncherPage {
                             object.activeCheckbox = true
                             widgetsSettingsItemColumn.checkboxes.push(object)
                         }
+                        AN.SystemDispatcher.dispatch("volla.launcher.androidWidget.list", {})
                         console.log("Settings | Checkboxes created")
+                    }
+
+                    function updateAndroidWidgetCheckboxes(widgets) {
+                        widgetsSettingsItemColumn.androidWidgets = widgets
+                        while (widgetsSettingsItemColumn.checkboxes.length >
+                               widgetsSettingsItemColumn.builtInCheckboxCount) {
+                            var oldCheckbox = widgetsSettingsItemColumn.checkboxes.pop()
+                            oldCheckbox.destroy()
+                        }
+                        if (!widgetsSettingsItemColumn.menuState) return
+                        for (var i = 0; i < widgets.length; i++) {
+                            var component = Qt.createComponent("/Checkbox.qml",
+                                                               widgetsSettingsItemColumn)
+                            var properties = {
+                                "actionId": "android-widget:" + widgets[i].id,
+                                "text": widgets[i].label,
+                                "checked": true,
+                                "labelFontSize": mainView.mediumFontSize,
+                                "circleSize": mainView.largeFontSize,
+                                "leftPadding": mainView.innerSpacing,
+                                "rightPadding": mainView.innerSpacing,
+                                "bottomPadding": mainView.innerSpacing / 2,
+                                "topPadding": mainView.innerSpacing / 2,
+                                "hasRemoveButton": true,
+                                "isToggle": true,
+                                "accentColor": mainView.accentColor,
+                                "fontFamilyName": regularFont.name
+                            }
+                            var object = component.createObject(
+                                        widgetsSettingsItemColumn, properties)
+                            object.activeCheckbox = true
+                            widgetsSettingsItemColumn.checkboxes.push(object)
+                        }
                     }
 
                     function destroyCheckboxes() {
@@ -1588,6 +1677,15 @@ LauncherPage {
                             checkbox.destroy()
                         }
                         widgetsSettingsItemColumn.checkboxes = new Array
+                    }
+
+                    function removeSettings(actionId) {
+                        var widgetId = parseInt(String(actionId).substring(
+                                                    "android-widget:".length))
+                        if (isNaN(widgetId)) return
+                        AN.SystemDispatcher.dispatch(
+                                    "volla.launcher.androidWidget.remove",
+                                    {"id": widgetId})
                     }
 
                     function updateSettings(actionId, active) {
@@ -1613,6 +1711,30 @@ LauncherPage {
                         widgetsSettingsItem.defaultWidgets[actionId].active = active
                         widgetsSettings.sync()
                         mainView.updateWidgets(actionId, active)
+                    }
+                }
+
+                Connections {
+                    target: AN.SystemDispatcher
+                    onDispatched: {
+                        if (type === "volla.launcher.androidWidgetsChanged") {
+                            widgetsSettingsItemColumn.updateAndroidWidgetCheckboxes(
+                                        message.widgets || [])
+                        } else if (type === "volla.launcher.androidWidgetError") {
+                            var errorMessage = message.message || ""
+                            switch (errorMessage) {
+                            case "Unable to open Android widget picker":
+                                errorMessage = qsTr("Unable to open Android widget picker")
+                                break
+                            case "The selected widget could not be added":
+                                errorMessage = qsTr("The selected widget could not be added")
+                                break
+                            case "Unable to configure the selected widget":
+                                errorMessage = qsTr("Unable to configure the selected widget")
+                                break
+                            }
+                            mainView.showToast(errorMessage)
+                        }
                     }
                 }
 
@@ -2142,6 +2264,7 @@ LauncherPage {
                                 colorDialog.close()
                             }
                         }
+
                     }
                 }
             }
@@ -2173,5 +2296,7 @@ LauncherPage {
                 }
             }
         }
+
     }
+
 }

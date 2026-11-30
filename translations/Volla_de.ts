@@ -490,6 +490,26 @@
 <context>
     <name>Settings</name>
     <message>
+        <source>Add Android widget</source>
+        <translation>Android-Widget hinzufügen</translation>
+    </message>
+    <message>
+        <source>Long press to arrange widgets</source>
+        <translation>Lange drücken, um Widgets anzuordnen</translation>
+    </message>
+    <message>
+        <source>Unable to open Android widget picker</source>
+        <translation>Android-Widget-Auswahl konnte nicht geöffnet werden</translation>
+    </message>
+    <message>
+        <source>The selected widget could not be added</source>
+        <translation>Das ausgewählte Widget konnte nicht hinzugefügt werden</translation>
+    </message>
+    <message>
+        <source>Unable to configure the selected widget</source>
+        <translation>Das ausgewählte Widget konnte nicht konfiguriert werden</translation>
+    </message>
+    <message>
         <location filename="../Settings.qml" line="66"/>
         <source>Settings</source>
         <translation type="unfinished">Einstellungen</translation>
@@ -804,6 +824,10 @@
 </context>
 <context>
     <name>Springboard</name>
+    <message>
+        <source>Long-press an Android widget or hold the Widgets button in settings to arrange. Drag a widget to move it; drag its lower-right corner to resize it. Tap empty space to finish.</source>
+        <translation>Halte ein Android-Widget oder die Schaltfläche „Widgets“ in den Einstellungen gedrückt, um die Anordnung zu starten. Ziehe ein Widget zum Verschieben oder seine untere rechte Ecke zum Skalieren. Tippe auf freien Platz, um die Anordnung zu beenden.</translation>
+    </message>
     <message>
         <location filename="../Springboard.qml" line="25"/>
         <source>Monday</source>

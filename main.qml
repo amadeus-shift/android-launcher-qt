@@ -420,6 +420,12 @@ ApplicationWindow {
         property var maxRedirectCount: 1
         property bool keepLastIndex: false
 
+        function refreshPreferencesPage() {
+            if (!settingsPageLoader.item) return
+            settingsPageLoader.item.updateAvailablePlugins()
+            AN.SystemDispatcher.dispatch("volla.launcher.securityStateAction", {})
+        }
+
         onCurrentIndexChanged: {
             console.debug("MainView | Index changed to " + currentIndex)
             switch (currentIndex) {
@@ -427,8 +433,8 @@ ApplicationWindow {
                     appGrid.children[0].item.updateNotifications()
                     break
                 case swipeIndex.Preferences:
-                    settingsPage.children[0].item.updateAvailablePlugins()
-                    AN.SystemDispatcher.dispatch("volla.launcher.securityStateAction", {})
+                    settingsPageLoader.active = true
+                    refreshPreferencesPage()
                     break
                 default:
                     // Nothing to do
@@ -450,6 +456,10 @@ ApplicationWindow {
                 id: settingsPageLoader
                 anchors.fill: parent
                 sourceComponent: Qt.createComponent("/Settings.qml", mainView)
+                onLoaded: {
+                    if (mainView.currentIndex === mainView.swipeIndex.Preferences)
+                        mainView.refreshPreferencesPage()
+                }
             }
         }
 
@@ -1284,6 +1294,23 @@ ApplicationWindow {
             }
         }
     }
+
+    function updateAndroidWidgetPageOffset() {
+        var position = springboard.mapToItem(appWindow.contentItem, 0, 0)
+        AN.SystemDispatcher.dispatch("volla.launcher.androidWidget.pageOffset",
+                                     {"x": position.x})
+    }
+
+    Connections {
+        target: mainView.contentItem
+        onContentXChanged: appWindow.updateAndroidWidgetPageOffset()
+        onMovingChanged: {
+            if (!mainView.contentItem.moving)
+                appWindow.updateAndroidWidgetPageOffset()
+        }
+    }
+
+    Component.onCompleted: Qt.callLater(updateAndroidWidgetPageOffset)
 
     BusyIndicator {
         id: spinner

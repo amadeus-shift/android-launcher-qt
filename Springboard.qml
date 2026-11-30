@@ -2,7 +2,6 @@ import QtQuick 2.12
 import QtQuick.Controls 2.5
 import QtQuick.Controls.Universal 2.12
 import QtQuick.Controls.Styles 1.4
-import QtQuick.Layouts 1.12
 import QtQuick.Window 2.2
 import QtGraphicalEffects 1.12
 import QtPositioning 5.11
@@ -27,6 +26,24 @@ LauncherPage {
     property var eventRegex
     property var plugins: new Array
     property var appButtons: new Array
+    property var androidWidgetInstances: []
+    property bool androidWidgetEditMode: false
+    property bool springboardPageActive: mainView.currentIndex === mainView.swipeIndex.Springboard
+    property bool compactWidgetLayout: width < 600
+    property string androidWidgetLayoutMode: compactWidgetLayout ? "compact" : "expanded"
+    property int widgetGridSize: 16
+    property real phoneAndroidWidgetSpacing: 12
+    property real phoneAndroidWidgetMargin: 16
+    property real phoneWidgetsPlaceholderTop: {
+        return springboardHeaderBottomY()
+    }
+    property int builtInGestureIndex: -1
+    property bool builtInGestureResizing: false
+    property real builtInGestureStartX: 0
+    property real builtInGestureStartY: 0
+    property real builtInGestureStartSize: 0
+    property real builtInGesturePointerX: 0
+    property real builtInGesturePointerY: 0
 
     property bool defaultSuggestions: false
     property bool dotShortcut: true
@@ -52,6 +69,31 @@ LauncherPage {
         for (i = 0; i < installedPlugins.length; i++) {
             addPlugin(mainView.getInstalledPluginSource(installedPlugins[i].id), installedPlugins[i].id)
         }
+        AN.SystemDispatcher.dispatch("volla.launcher.androidWidget.list",
+                                     {"layoutMode": androidWidgetLayoutMode})
+    }
+
+    onAndroidWidgetLayoutModeChanged: {
+        AN.SystemDispatcher.dispatch("volla.launcher.androidWidget.list",
+                                     {"layoutMode": androidWidgetLayoutMode})
+        Qt.callLater(updateAllBuiltInWidgetBounds)
+    }
+
+    onSpringboardPageActiveChanged: {
+        if (springboardPageActive) {
+            widgetPageFadeTimer.stop()
+        } else {
+            widgetPageFadeTimer.restart()
+            if (androidWidgetEditMode) {
+                AN.SystemDispatcher.dispatch("volla.launcher.androidWidget.editMode",
+                                             {"enabled": false})
+            }
+        }
+        Qt.callLater(updateAllBuiltInWidgetBounds)
+    }
+
+    onAndroidWidgetEditModeChanged: {
+        Qt.callLater(updateAllBuiltInWidgetBounds)
     }
 
     Connections {
@@ -62,6 +104,43 @@ LauncherPage {
             if (Qt.rect(0, 0, 0, 0) === Qt.inputMethod.keyboardRectangle && textInputArea.activeFocus) {
                 console.debug("Springboard | Reactivate keyboard")
                 Qt.inputMethod.show()
+            }
+        }
+    }
+
+    Connections {
+        target: AN.SystemDispatcher
+        onDispatched: {
+            if (type === "volla.launcher.androidWidgetsChanged") {
+                springBoard.androidWidgetInstances = message.widgets || []
+            } else if (type === "volla.launcher.androidWidgetLayoutChanged") {
+                if (message.layoutMode !== springBoard.androidWidgetLayoutMode) return
+                var widgets = springBoard.androidWidgetInstances.slice()
+                for (var i = 0; i < widgets.length; i++) {
+                    if (widgets[i].id === message.id) {
+                        var widget = widgets[i]
+                        widgets[i] = {
+                            "id": widget.id,
+                            "label": widget.label,
+                            "packageName": widget.packageName,
+                            "minWidth": widget.minWidth,
+                            "minHeight": widget.minHeight,
+                            "minResizeWidth": widget.minResizeWidth,
+                            "minResizeHeight": widget.minResizeHeight,
+                            "resizeMode": widget.resizeMode,
+                            "layoutMode": message.layoutMode,
+                            "hasSavedLayout": true,
+                            "x": message.x,
+                            "y": message.y,
+                            "width": message.width,
+                            "height": message.height
+                        }
+                        springBoard.androidWidgetInstances = widgets
+                        break
+                    }
+                }
+            } else if (type === "volla.launcher.androidWidgetEditModeChanged") {
+                springBoard.androidWidgetEditMode = message.enabled === true
             }
         }
     }
@@ -116,6 +195,398 @@ LauncherPage {
         springBoard.headline.color = mainView.fontColor
     }
 
+    function springboardHeaderBottomY() {
+        var headerTop = springboardHeader.y
+        if (listView.headerPositioning === ListView.InlineHeader)
+            headerTop -= listView.contentY
+        var headerContentBottom = Math.max(
+                    headline.y + headline.height,
+                    springboardInputRow.y + springboardInputRow.height,
+                    widgetEditHelpText.visible
+                        ? widgetEditHelpText.y + widgetEditHelpText.height : 0,
+                    widgetHeaderDivider.y + widgetHeaderDivider.height,
+                    phoneWidgetsPlaceholder.y)
+        return Math.max(0, headerTop + headerContentBottom)
+    }
+
+    function widgetSafeBottomY() {
+        return Math.max(0, Math.min(rootMenuButton.mapToItem(springBoard, 0, 0).y -
+                                    mainView.innerSpacing, springBoard.height))
+    }
+
+    function snapWidgetCoordinate(value, minValue, maxValue) {
+        if (maxValue <= minValue) return Math.max(minValue, Math.min(value, maxValue))
+        var snapped = Math.round(value / widgetGridSize) * widgetGridSize
+        var firstGridValue = Math.ceil(minValue / widgetGridSize) * widgetGridSize
+        var lastGridValue = Math.floor(maxValue / widgetGridSize) * widgetGridSize
+        if (firstGridValue > lastGridValue)
+            return Math.max(minValue, Math.min(value, maxValue))
+        return Math.max(firstGridValue, Math.min(snapped, lastGridValue))
+    }
+
+    function snapWidgetExtent(origin, extent, minExtent, maxExtent) {
+        var edge = snapWidgetCoordinate(origin + extent, origin + minExtent,
+                                        origin + maxExtent)
+        return Math.max(minExtent, edge - origin)
+    }
+
+    function builtInWidgetName(index) {
+        return ["weather", "clock", "note", "dialer"][index]
+    }
+
+    function builtInWidget(index) {
+        return [weatherWidget, clockWidget, noteWidget, dialWidget][index]
+    }
+
+    function builtInWidgetScale(index) {
+        var scale = Number(widgetsSettings[builtInWidgetName(index) + "SizeScale"])
+        return isFinite(scale) && scale > 0 ? scale : 1
+    }
+
+    function builtInWidgetSide(index) {
+        var safeHeight = builtInWidgetSafeMaxY() - builtInWidgetSafeMinY()
+        var safeWidth = widgetsFlow.width - mainView.innerSpacing * 2
+        var maximumSide = Math.max(1, Math.min(safeHeight, safeWidth))
+        var requestedSide = Math.min(widgetsFlow.sideLength * builtInWidgetScale(index),
+                                     maximumSide)
+        var snappedSide = Math.floor(requestedSide / widgetGridSize) * widgetGridSize
+        return Math.max(1, snappedSide)
+    }
+
+    function builtInWidgetSafeMinY() {
+        return compactWidgetLayout ? mainView.innerSpacing
+                                   : phoneWidgetsPlaceholderTop + mainView.innerSpacing
+    }
+
+    function builtInWidgetSafeMaxY() {
+        if (compactWidgetLayout) {
+            return Math.max(0, widgetSafeBottomY() - phoneWidgetsPlaceholderTop -
+                            compactAndroidWidgetRequiredHeight() - phoneAndroidWidgetSpacing)
+        }
+        return Math.max(builtInWidgetSafeMinY(), widgetSafeBottomY())
+    }
+
+    function builtInWidgetX(index, side) {
+        var minimum = mainView.innerSpacing
+        var maximum = Math.max(minimum, widgetsFlow.width - side - mainView.innerSpacing)
+        var name = builtInWidgetName(index)
+        var ratio = Number(widgetsSettings[name + "XRatio"])
+        var localX
+        if (isFinite(ratio) && ratio >= 0)
+            localX = minimum + Math.max(0, Math.min(ratio, 1)) * (maximum - minimum)
+        else if (compactWidgetLayout) {
+            var columns = visibleBuiltInWidgetCount() > 1 &&
+                    widgetsFlow.width >= side * 2 + mainView.innerSpacing * 3 ? 2 : 1
+            localX = minimum + (builtInWidgetVisibleOrder(index) % columns) *
+                    (side + mainView.innerSpacing)
+        } else {
+            var column = builtInWidgetVisibleOrder(index) % 2
+            localX = maximum - column * (side + mainView.innerSpacing)
+        }
+        var parentOriginX = widgetsFlow.mapToItem(springBoard, 0, 0).x
+        return snapWidgetCoordinate(parentOriginX + localX,
+                                    parentOriginX + minimum,
+                                    parentOriginX + maximum) - parentOriginX
+    }
+
+    function builtInWidgetY(index, side) {
+        var minimum = builtInWidgetSafeMinY()
+        var maximum = Math.max(minimum, builtInWidgetSafeMaxY() - side)
+        var name = builtInWidgetName(index)
+        var ratio = Number(widgetsSettings[name + "YRatio"])
+        var localY
+        if (isFinite(ratio) && ratio >= 0)
+            localY = minimum + Math.max(0, Math.min(ratio, 1)) * (maximum - minimum)
+        else if (compactWidgetLayout) {
+            var columns = visibleBuiltInWidgetCount() > 1 &&
+                    widgetsFlow.width >= side * 2 + mainView.innerSpacing * 3 ? 2 : 1
+            localY = Math.min(maximum,
+                              Math.floor(builtInWidgetVisibleOrder(index) / columns) *
+                              (side + mainView.innerSpacing))
+        } else {
+            var row = Math.floor(builtInWidgetVisibleOrder(index) / 2)
+            localY = Math.max(minimum, maximum - row * (side + mainView.innerSpacing))
+        }
+        var parentOriginY = widgetsFlow.mapToItem(springBoard, 0, 0).y
+        return snapWidgetCoordinate(parentOriginY + localY,
+                                    parentOriginY + minimum,
+                                    parentOriginY + maximum) - parentOriginY
+    }
+
+    function visibleBuiltInWidgetCount() {
+        var count = 0
+        if (widgetsSettings.weatherWgtIsVisible) count++
+        if (widgetsSettings.clockWgtIsVisible) count++
+        if (widgetsSettings.noteWgtIsVisible) count++
+        if (widgetsSettings.dialerWgtIsVisible) count++
+        return count
+    }
+
+    function builtInWidgetVisibleOrder(index) {
+        var widgets = [widgetsSettings.weatherWgtIsVisible,
+                       widgetsSettings.clockWgtIsVisible,
+                       widgetsSettings.noteWgtIsVisible,
+                       widgetsSettings.dialerWgtIsVisible]
+        var order = 0
+        for (var i = 0; i < index; i++) {
+            if (widgets[i]) order++
+        }
+        return order
+    }
+
+    function updateBuiltInWidgetBounds(index) {
+        if (!springBoard || !widgetsFlow) return
+        var widget = builtInWidget(index)
+        var position = widget.mapToItem(springBoard, 0, 0)
+        AN.SystemDispatcher.dispatch("volla.launcher.androidWidget.builtInBounds", {
+            "id": index,
+            "x": Math.round(position.x),
+            "y": Math.round(position.y),
+            "width": Math.round(widget.width),
+            "height": Math.round(widget.height),
+            "visible": widget.visible && springboardPageActive &&
+                       !textInputArea.activeFocus
+        })
+    }
+
+    function updateAllBuiltInWidgetBounds() {
+        for (var i = 0; i < 4; i++) updateBuiltInWidgetBounds(i)
+    }
+
+    function beginBuiltInWidgetGesture(index, mouse) {
+        var widget = builtInWidget(index)
+        var pointer = widget.mapToItem(springBoard, mouse.x, mouse.y)
+        var origin = widget.mapToItem(springBoard, 0, 0)
+        builtInGestureIndex = index
+        builtInGestureStartX = origin.x
+        builtInGestureStartY = origin.y
+        builtInGestureStartSize = widget.width
+        builtInGesturePointerX = pointer.x
+        builtInGesturePointerY = pointer.y
+        builtInGestureResizing = mouse.x >= widget.width - mainView.largeFontSize &&
+                                 mouse.y >= widget.height - mainView.largeFontSize
+    }
+
+    function updateBuiltInWidgetGesture(index, mouse) {
+        if (builtInGestureIndex !== index) return
+        var widget = builtInWidget(index)
+        var pointer = widget.mapToItem(springBoard, mouse.x, mouse.y)
+        var deltaX = pointer.x - builtInGesturePointerX
+        var deltaY = pointer.y - builtInGesturePointerY
+        var x = builtInGestureStartX
+        var y = builtInGestureStartY
+        var side = builtInGestureStartSize
+        var minX = mainView.innerSpacing
+        var maxX = springBoard.width - mainView.innerSpacing - side
+        var minY = compactWidgetLayout
+                ? phoneWidgetsPlaceholderTop + builtInWidgetSafeMinY()
+                : builtInWidgetSafeMinY()
+        var maxY = compactWidgetLayout
+                ? widgetSafeBottomY() - compactAndroidWidgetRequiredHeight() -
+                  phoneAndroidWidgetSpacing
+                : widgetSafeBottomY()
+
+        if (builtInGestureResizing) {
+            var maximumSide = Math.max(1, Math.min(springBoard.width -
+                    mainView.innerSpacing * 2, maxY - builtInGestureStartY))
+            var minimumSide = Math.min(maximumSide, 64)
+            side = snapWidgetExtent(builtInGestureStartX,
+                                    builtInGestureStartSize + Math.max(deltaX, deltaY),
+                                    minimumSide, maximumSide)
+        } else {
+            x = snapWidgetCoordinate(builtInGestureStartX + deltaX, minX, maxX)
+            y = snapWidgetCoordinate(builtInGestureStartY + deltaY, minY,
+                                     Math.max(minY, maxY - side))
+        }
+        saveBuiltInWidgetGeometry(index, x, y, side)
+    }
+
+    function saveBuiltInWidgetGeometry(index, globalX, globalY, side) {
+        var name = builtInWidgetName(index)
+        var origin = widgetsFlow.mapToItem(springBoard, 0, 0)
+        var localX = globalX - origin.x
+        var localY = globalY - origin.y
+        var minimumX = mainView.innerSpacing
+        var maximumX = Math.max(minimumX, widgetsFlow.width - side - mainView.innerSpacing)
+        var minimumY = builtInWidgetSafeMinY()
+        var maximumY = Math.max(minimumY, builtInWidgetSafeMaxY() - side)
+        widgetsSettings[name + "XRatio"] = maximumX > minimumX
+                ? Math.max(0, Math.min(1, (localX - minimumX) / (maximumX - minimumX))) : 0
+        widgetsSettings[name + "YRatio"] = maximumY > minimumY
+                ? Math.max(0, Math.min(1, (localY - minimumY) / (maximumY - minimumY))) : 0
+        widgetsSettings[name + "SizeScale"] = side / Math.max(1, widgetsFlow.sideLength)
+    }
+
+    function finishBuiltInWidgetGesture() {
+        if (builtInGestureIndex < 0) return
+        widgetsSettings.sync()
+        builtInGestureIndex = -1
+        builtInGestureResizing = false
+    }
+
+    function compactWidgetContentHeight() {
+        var contentBottomY = compactBuiltInWidgetsBottomLocal()
+        var startY = phoneAndroidWidgetStartY()
+        var bottomY = widgetSafeBottomY()
+        for (var i = 0; i < androidWidgetInstances.length; i++) {
+            var widget = androidWidgetInstances[i]
+            var widgetHeight = widget.hasSavedLayout
+                    ? Math.min(widget.height, Math.max(1, bottomY - startY))
+                    : defaultAndroidWidgetHeight(i)
+            var widgetY = widget.hasSavedLayout
+                    ? Math.max(startY, Math.min(widget.y, bottomY - widgetHeight))
+                    : defaultAndroidWidgetY(i, widgetHeight)
+            contentBottomY = Math.max(contentBottomY,
+                                      widgetY + widgetHeight - phoneWidgetsPlaceholderTop)
+        }
+        if (contentBottomY <= 0) return 0
+        return Math.min(Math.max(0, bottomY - phoneWidgetsPlaceholderTop),
+                        contentBottomY + mainView.innerSpacing)
+    }
+
+    function phoneAndroidWidgetStartY() {
+        var builtInBottom = compactBuiltInWidgetsBottomLocal()
+        var startY = phoneWidgetsPlaceholderTop + builtInBottom
+        startY += builtInBottom > 0 ? phoneAndroidWidgetSpacing : mainView.innerSpacing
+        return Math.max(phoneWidgetsPlaceholderTop,
+                        Math.min(startY, widgetSafeBottomY()))
+    }
+
+    function phoneAndroidWidgetBottomY() {
+        return widgetSafeBottomY()
+    }
+
+    function compactBuiltInWidgetsBottomLocal() {
+        var bottom = 0
+        var widgets = [weatherWidget, clockWidget, noteWidget, dialWidget]
+        for (var i = 0; i < widgets.length; i++) {
+            if (!widgets[i].visible) continue
+            bottom = Math.max(bottom, builtInWidgetY(i, widgets[i].width) +
+                              widgets[i].height)
+        }
+        return bottom
+    }
+
+    function compactAndroidWidgetColumnCount() {
+        if (androidWidgetInstances.length < 2) return 1
+        var cellWidth = (springBoard.width - phoneAndroidWidgetMargin * 2 -
+                         phoneAndroidWidgetSpacing) / 2
+        if (cellWidth <= 0) return 1
+        for (var i = 0; i < androidWidgetInstances.length; i++) {
+            if (androidWidgetInstances[i].minWidth > cellWidth) return 1
+        }
+        return 2
+    }
+
+    function compactAndroidWidgetRequiredHeight() {
+        var count = androidWidgetInstances.length
+        if (count === 0) return 0
+        var columns = compactAndroidWidgetColumnCount()
+        var rows = Math.ceil(count / columns)
+        var requiredHeight = phoneAndroidWidgetSpacing * rows
+        for (var row = 0; row < rows; row++) {
+            var rowHeight = 120
+            for (var column = 0; column < columns; column++) {
+                var index = row * columns + column
+                if (index < count)
+                    rowHeight = Math.max(rowHeight, androidWidgetInstances[index].minHeight)
+            }
+            requiredHeight += rowHeight
+        }
+        return requiredHeight
+    }
+
+    function compactBuiltInWidgetSideLength() {
+        var visibleCount = visibleBuiltInWidgetCount()
+        if (visibleCount === 0) return 180
+
+        var columns = visibleCount > 1 &&
+                widgetsFlow.width >= 240 + widgetsFlow.spacing +
+                mainView.innerSpacing * 2 ? 2 : 1
+        var rows = Math.ceil(visibleCount / columns)
+        var availableWidth = (widgetsFlow.width - mainView.innerSpacing * 2 -
+                              widgetsFlow.spacing * (columns - 1)) / columns
+        var availableHeight = builtInWidgetSafeMaxY() - builtInWidgetSafeMinY()
+        var sideLength = availableHeight / rows - widgetsFlow.spacing
+        return Math.max(1, Math.min(180, availableWidth, sideLength))
+    }
+
+    function defaultAndroidWidgetHeight(index) {
+        var widget = androidWidgetInstances[index]
+        if (compactWidgetLayout) {
+            var columns = compactAndroidWidgetColumnCount()
+            var rows = Math.ceil(androidWidgetInstances.length / columns)
+            var row = Math.floor(index / columns)
+            var availableHeight = (phoneAndroidWidgetBottomY() - phoneAndroidWidgetStartY() -
+                    phoneAndroidWidgetSpacing * (rows - 1)) / rows
+            var rowHeight = 120
+            for (var column = 0; column < columns; column++) {
+                var rowIndex = row * columns + column
+                if (rowIndex < androidWidgetInstances.length)
+                    rowHeight = Math.max(rowHeight, androidWidgetInstances[rowIndex].minHeight)
+            }
+            return Math.max(1, Math.min(availableHeight, rowHeight))
+        }
+        var availableHeight = Math.max(1, widgetSafeBottomY() -
+                                       phoneWidgetsPlaceholderTop - mainView.innerSpacing)
+        return Math.min(availableHeight, Math.max(120, widget.minHeight))
+    }
+
+    function defaultAndroidWidgetWidth(index) {
+        if (compactWidgetLayout) {
+            var columns = compactAndroidWidgetColumnCount()
+            var availableWidth = springBoard.width - phoneAndroidWidgetMargin * 2 -
+                    phoneAndroidWidgetSpacing * (columns - 1)
+            return Math.max(1, availableWidth / columns)
+        }
+        var columns = 2
+        var availableWidth = (springBoard.width - mainView.innerSpacing * (columns + 1)) / columns
+        var widget = androidWidgetInstances[index]
+        var preferredWidth = availableWidth * 0.9
+        return Math.min(availableWidth, Math.max(Math.min(widget.minWidth, availableWidth),
+                                                 preferredWidth))
+    }
+
+    function defaultAndroidWidgetX(index, width) {
+        if (compactWidgetLayout) {
+            var columns = compactAndroidWidgetColumnCount()
+            return phoneAndroidWidgetMargin + (index % columns) *
+                    (width + phoneAndroidWidgetSpacing)
+        }
+        var columns = 2
+        var column = index % columns
+        return column === 0 ? springBoard.width - mainView.innerSpacing - width
+                            : mainView.innerSpacing
+    }
+
+    function defaultAndroidWidgetY(index, height) {
+        if (compactWidgetLayout) {
+            var phoneY = phoneAndroidWidgetStartY()
+            var columns = compactAndroidWidgetColumnCount()
+            var row = Math.floor(index / columns)
+            for (var previousRow = 0; previousRow < row; previousRow++)
+                phoneY += defaultAndroidWidgetHeight(previousRow * columns) +
+                        phoneAndroidWidgetSpacing
+            return Math.max(phoneAndroidWidgetStartY(),
+                            Math.min(phoneY, phoneAndroidWidgetBottomY() - height))
+        }
+        var columns = 2
+        var row = Math.floor(index / columns)
+        var offset = 0
+        for (var rowIndex = 0; rowIndex < row; rowIndex++) {
+            var rowHeight = 120
+            for (var column = 0; column < columns; column++) {
+                var widgetIndex = rowIndex * columns + column
+                if (widgetIndex < androidWidgetInstances.length)
+                    rowHeight = Math.max(rowHeight, defaultAndroidWidgetHeight(widgetIndex))
+            }
+            offset += rowHeight + mainView.innerSpacing
+        }
+        var minimumY = phoneWidgetsPlaceholderTop + mainView.innerSpacing
+        return Math.min(Math.max(minimumY, minimumY + offset),
+                        Math.max(minimumY, widgetSafeBottomY() - height))
+    }
+
     function addPlugin(pluginSource, pluginId) {
         console.debug("Springboard | Plugin " + pluginId + " source length: " + pluginSource.length)
         //console.debug("Springboard | Plugin " + pluginId + " source: " + pluginSource)
@@ -166,8 +637,8 @@ LauncherPage {
         }
 
         header: Column {
+            id: springboardHeader
             width: parent.width
-            anchors.top: parent.top
             z: 2
 
             Label {
@@ -192,6 +663,7 @@ LauncherPage {
             }
 
             Row {
+                id: springboardInputRow
                 width: parent.width
 
                 Flickable {
@@ -242,11 +714,35 @@ LauncherPage {
                 }
             }
 
+            Label {
+                id: widgetEditHelpText
+                visible: springBoard.androidWidgetEditMode
+                width: parent.width - mainView.innerSpacing * 2
+                x: mainView.innerSpacing
+                text: qsTr("Long-press an Android widget or hold the Widgets button in settings to arrange. Drag a widget to move it; drag its lower-right corner to resize it. Tap empty space to finish.")
+                color: mainView.fontColor
+                opacity: 0.8
+                wrapMode: Text.WordWrap
+                font.pointSize: mainView.smallFontSize
+            }
+
             Rectangle {
+                id: widgetHeaderDivider
                 width: parent.width
                 height: 1.1
                 color: mainView.backgroundOpacity === 1.0 ? Universal.background : "transparent"
                 border.color: "transparent"
+            }
+
+            Item {
+                id: phoneWidgetsPlaceholder
+                width: parent.width
+                height: springBoard.compactWidgetLayout
+                        ? Math.min(springBoard.compactWidgetContentHeight(),
+                                   Math.max(0, springBoard.phoneAndroidWidgetBottomY() -
+                                                springBoard.phoneWidgetsPlaceholderTop))
+                        : 0
+                clip: true
             }
         }
 
@@ -902,26 +1398,46 @@ LauncherPage {
         }
     }
 
-    Flow {
-        id: widgetsFlow
-        visible: !textInputArea.activeFocus
-        width: parent.width - mainView.innerSpacing
-        layoutDirection: Qt.RightToLeft
-        spacing: mainView.innerSpacing
-        anchors.bottom: parent.bottom
-        anchors.right: parent.right
-        anchors.rightMargin: mainView.isTablet ? mainView.innerSpacing : 3 * mainView.innerSpacing + rootMenuButton.width
-        anchors.bottomMargin: dotShortcut ? mainView.innerSpacing * 2 : 0
+    Timer {
+        id: widgetPageFadeTimer
+        interval: 180
+        repeat: false
+    }
 
-        property double sideLength: 180
+    Item {
+        id: widgetsFlow
+        parent: springBoard.compactWidgetLayout ? phoneWidgetsPlaceholder : springBoard
+        visible: (springBoard.springboardPageActive || widgetPageFadeTimer.running) &&
+                 !textInputArea.activeFocus
+        enabled: springBoard.springboardPageActive && !textInputArea.activeFocus
+        opacity: springBoard.springboardPageActive ? 1 : 0
+        width: parent.width
+        height: parent.height
+        clip: springBoard.compactWidgetLayout
+        x: 0
+        y: 0
+        property real spacing: mainView.innerSpacing
+
+        property double sideLength: springBoard.compactWidgetLayout
+                                   ? springBoard.compactBuiltInWidgetSideLength() : 180
+
+        Behavior on opacity {
+            NumberAnimation {
+                duration: 180
+                easing.type: Easing.OutCubic
+            }
+        }
 
         Rectangle {
             id: weatherWidget
             color: mainView.backgroundOpacity === 1.0 ? Universal.background : "transparent"
             border.color: "grey"
-            width: widgetsFlow.sideLength
-            height: widgetsFlow.sideLength
+            width: springBoard.builtInWidgetSide(0)
+            height: width
+            x: springBoard.builtInWidgetX(0, width)
+            y: springBoard.builtInWidgetY(0, height)
             visible: widgetsSettings.weatherWgtIsVisible
+            property real contentScale: width / 180
 
             property string apiKey: "488297aabb1676640ac7fc10a6c5a2d1"
             property string city: weatherSettings.city
@@ -961,6 +1477,7 @@ LauncherPage {
                         weatherWidget.getWeather()
                     }
                 }
+
             }
 
             Column {
@@ -973,7 +1490,7 @@ LauncherPage {
 
                     contentItem: Label {
                         color: Universal.foreground
-                        font.pointSize: mainView.mediumFontSize
+                        font.pointSize: mainView.mediumFontSize * weatherWidget.contentScale
                         text: weatherWidget.city
                         elide: Text.ElideRight
                     }
@@ -996,14 +1513,14 @@ LauncherPage {
 
                             Image {
                                 id: weatherImage
-                                height: 60
+                                height: 60 * weatherWidget.contentScale
                                 fillMode: Image.PreserveAspectFit
                             }
                             Text {
                                 id: recentTemperature
-                                height: 60
+                                height: 60 * weatherWidget.contentScale
                                 color: Universal.foreground
-                                font.pointSize: mainView.largeFontSize
+                                font.pointSize: mainView.largeFontSize * weatherWidget.contentScale
                                 verticalAlignment: Text.AlignVCenter
                             }
                         }
@@ -1013,7 +1530,7 @@ LauncherPage {
                             width: parent.width
                             topPadding: mainView.innerSpacing * 0.5
                             color: Universal.foreground
-                            font.pointSize: mainView.smallFontSize
+                            font.pointSize: mainView.smallFontSize * weatherWidget.contentScale
                             opacity: 0.6
                         }
                     }
@@ -1252,30 +1769,96 @@ LauncherPage {
                     }
                 }
             }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: springBoard.androidWidgetEditMode
+                z: 10
+                onPressed: springBoard.beginBuiltInWidgetGesture(0, mouse)
+                onPositionChanged: springBoard.updateBuiltInWidgetGesture(0, mouse)
+                onReleased: springBoard.finishBuiltInWidgetGesture()
+                onCanceled: springBoard.finishBuiltInWidgetGesture()
+                Rectangle {
+                    anchors.fill: parent
+                    color: "transparent"
+                    border.color: "#ff321f"
+                    border.width: 2
+                    visible: springBoard.androidWidgetEditMode
+                }
+                Rectangle {
+                    width: mainView.largeFontSize
+                    height: width
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    color: "#ff321f"
+                    visible: springBoard.androidWidgetEditMode
+                }
+            }
+
+            onXChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 0)
+            onYChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 0)
+            onWidthChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 0)
+            onHeightChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 0)
+            onVisibleChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 0)
         }
 
         Rectangle {
             id: clockWidget
             color: mainView.backgroundOpacity === 1.0 ? Universal.background : "transparent"
             border.color: "grey"
-            width: widgetsFlow.sideLength
-            height: widgetsFlow.sideLength
+            width: springBoard.builtInWidgetSide(1)
+            height: width
+            x: springBoard.builtInWidgetX(1, width)
+            y: springBoard.builtInWidgetY(1, height)
             visible: widgetsSettings.clockWgtIsVisible
 
             // todo
             Clock {
                 id: myClock
-                width: 180
-                height: 180
+                width: parent.width
+                height: parent.height
             }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: springBoard.androidWidgetEditMode
+                z: 10
+                onPressed: springBoard.beginBuiltInWidgetGesture(1, mouse)
+                onPositionChanged: springBoard.updateBuiltInWidgetGesture(1, mouse)
+                onReleased: springBoard.finishBuiltInWidgetGesture()
+                onCanceled: springBoard.finishBuiltInWidgetGesture()
+                Rectangle {
+                    anchors.fill: parent
+                    color: "transparent"
+                    border.color: "#ff321f"
+                    border.width: 2
+                    visible: springBoard.androidWidgetEditMode
+                }
+                Rectangle {
+                    width: mainView.largeFontSize
+                    height: width
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    color: "#ff321f"
+                    visible: springBoard.androidWidgetEditMode
+                }
+            }
+
+            onXChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 1)
+            onYChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 1)
+            onWidthChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 1)
+            onHeightChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 1)
+            onVisibleChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 1)
         }
 
         Rectangle {
             id: noteWidget
             color: mainView.backgroundOpacity === 1.0 ? Universal.background : "transparent"
             border.color: "grey"
-            width: widgetsFlow.sideLength
-            height: widgetsFlow.sideLength
+            width: springBoard.builtInWidgetSide(2)
+            height: width
+            x: springBoard.builtInWidgetX(2, width)
+            y: springBoard.builtInWidgetY(2, height)
             visible: widgetsSettings.noteWgtIsVisible
 
             property var note
@@ -1298,12 +1881,12 @@ LauncherPage {
 
             Column {
                 width: noteWidget.width
-                padding: mainView.innerSpacing * 0.5
+                padding: mainView.innerSpacing * 0.5 * noteWidget.contentScale
 
                 Image {
                     id: notesIcon
-                    width: 40
-                    height: 40
+                    width: 40 * noteWidget.contentScale
+                    height: width
                     source: "icons/notes@4x.png"
 
                     ColorOverlay {
@@ -1323,7 +1906,10 @@ LauncherPage {
                     contentItem: Label {
                         id: noteLabel
                         anchors.fill: noteButton
-                        padding: 4
+                        padding: 4 * noteWidget.contentScale
+                        font.pointSize: Math.max(mainView.smallFontSize,
+                                                 mainView.mediumFontSize *
+                                                 noteWidget.contentScale)
                         text: noteWidget.note !== undefined ? noteWidget.note.content : ""
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
@@ -1338,14 +1924,48 @@ LauncherPage {
                     }
                 }
             }
+
+            property real contentScale: width / 180
+            MouseArea {
+                anchors.fill: parent
+                enabled: springBoard.androidWidgetEditMode
+                z: 10
+                onPressed: springBoard.beginBuiltInWidgetGesture(2, mouse)
+                onPositionChanged: springBoard.updateBuiltInWidgetGesture(2, mouse)
+                onReleased: springBoard.finishBuiltInWidgetGesture()
+                onCanceled: springBoard.finishBuiltInWidgetGesture()
+                Rectangle {
+                    anchors.fill: parent
+                    color: "transparent"
+                    border.color: "#ff321f"
+                    border.width: 2
+                    visible: springBoard.androidWidgetEditMode
+                }
+                Rectangle {
+                    width: mainView.largeFontSize
+                    height: width
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    color: "#ff321f"
+                    visible: springBoard.androidWidgetEditMode
+                }
+            }
+
+            onXChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 2)
+            onYChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 2)
+            onWidthChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 2)
+            onHeightChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 2)
+            onVisibleChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 2)
         }
 
         Rectangle {
             id: dialWidget
             color: mainView.backgroundOpacity === 1.0 ? Universal.background : "transparent"
             border.color: "grey"
-            width: widgetsFlow.sideLength
-            height: widgetsFlow.sideLength
+            width: springBoard.builtInWidgetSide(3)
+            height: width
+            x: springBoard.builtInWidgetX(3, width)
+            y: springBoard.builtInWidgetY(3, height)
             visible: widgetsSettings.dialerWgtIsVisible
 
             GridView {
@@ -1391,6 +2011,7 @@ LauncherPage {
                                 setProperty(i, "phone", undefined)
                             }
                         }
+
                     }
                 }
 
@@ -1401,6 +2022,9 @@ LauncherPage {
                     height: dialWidget.height / 4
                     flat: true
                     text: model.label
+                    font.pointSize: Math.max(mainView.smallFontSize,
+                                             mainView.mediumFontSize *
+                                             dialWidget.contentScale)
                     background: Rectangle {
                         visible: model.phone !== undefined
                         anchors.fill: parent
@@ -1435,6 +2059,38 @@ LauncherPage {
                     dialerModel.update()
                 }
             }
+
+            property real contentScale: width / 180
+            MouseArea {
+                anchors.fill: parent
+                enabled: springBoard.androidWidgetEditMode
+                z: 10
+                onPressed: springBoard.beginBuiltInWidgetGesture(3, mouse)
+                onPositionChanged: springBoard.updateBuiltInWidgetGesture(3, mouse)
+                onReleased: springBoard.finishBuiltInWidgetGesture()
+                onCanceled: springBoard.finishBuiltInWidgetGesture()
+                Rectangle {
+                    anchors.fill: parent
+                    color: "transparent"
+                    border.color: "#ff321f"
+                    border.width: 2
+                    visible: springBoard.androidWidgetEditMode
+                }
+                Rectangle {
+                    width: mainView.largeFontSize
+                    height: width
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    color: "#ff321f"
+                    visible: springBoard.androidWidgetEditMode
+                }
+            }
+
+            onXChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 3)
+            onYChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 3)
+            onWidthChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 3)
+            onHeightChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 3)
+            onVisibleChanged: Qt.callLater(springBoard.updateBuiltInWidgetBounds, 3)
         }
 
         Settings {
@@ -1443,6 +2099,18 @@ LauncherPage {
             property bool weatherWgtIsVisible: mainView.isTablet ? true : false
             property bool noteWgtIsVisible: mainView.isTablet ? true : false
             property bool dialerWgtIsVisible: false
+            property real weatherXRatio: -1
+            property real weatherYRatio: -1
+            property real weatherSizeScale: 1
+            property real clockXRatio: -1
+            property real clockYRatio: -1
+            property real clockSizeScale: 1
+            property real noteXRatio: -1
+            property real noteYRatio: -1
+            property real noteSizeScale: 1
+            property real dialerXRatio: -1
+            property real dialerYRatio: -1
+            property real dialerSizeScale: 1
 
             onClockWgtIsVisibleChanged: {
                 console.debug("Springborad | Clock widget visibility changed to " + clockWidgetIsVisible)
@@ -1459,6 +2127,73 @@ LauncherPage {
             onDialerWgtIsVisibleChanged: {
                 console.debug("Springborad | Dialer widget visibility changed to " + dialerWgtIsVisible)
             }
+        }
+    }
+
+    Repeater {
+        model: springBoard.androidWidgetInstances
+
+        delegate: Item {
+            id: androidWidgetSlot
+            property real minX: springBoard.phoneAndroidWidgetMargin
+            property real maxX: springBoard.width - springBoard.phoneAndroidWidgetMargin
+            property real minY: springBoard.compactWidgetLayout
+                                ? springBoard.phoneAndroidWidgetStartY()
+                                : springBoard.phoneWidgetsPlaceholderTop +
+                                  mainView.innerSpacing
+            property real maxY: springBoard.widgetSafeBottomY()
+            property real availableWidth: Math.max(1, maxX - minX)
+            property real availableHeight: Math.max(1, maxY - minY)
+            property real minimumWidth: Math.min(availableWidth,
+                    Math.max(1, modelData.minResizeWidth || modelData.minWidth))
+            property real minimumHeight: Math.min(availableHeight,
+                    Math.max(1, modelData.minResizeHeight || modelData.minHeight))
+            property real requestedWidth: modelData.hasSavedLayout
+                   ? Math.min(modelData.width, maxX - minX)
+                   : springBoard.defaultAndroidWidgetWidth(index)
+            property real requestedHeight: modelData.hasSavedLayout
+                    ? Math.min(modelData.height, Math.max(1, maxY - minY))
+                    : springBoard.defaultAndroidWidgetHeight(index)
+            width: springBoard.snapWidgetExtent(minX, requestedWidth,
+                                                minimumWidth, availableWidth)
+            height: springBoard.snapWidgetExtent(minY, requestedHeight,
+                                                 minimumHeight, availableHeight)
+            x: springBoard.snapWidgetCoordinate(modelData.hasSavedLayout
+               ? Math.max(minX, Math.min(modelData.x, maxX - width))
+               : springBoard.defaultAndroidWidgetX(index, width),
+               minX, Math.max(minX, maxX - width))
+            y: springBoard.snapWidgetCoordinate(modelData.hasSavedLayout
+               ? Math.max(minY, Math.min(modelData.y, maxY - height))
+               : springBoard.defaultAndroidWidgetY(index, height),
+               minY, Math.max(minY, maxY - height))
+            visible: !textInputArea.activeFocus && maxY > minY
+
+            function updateHostLayout() {
+                AN.SystemDispatcher.dispatch("volla.launcher.androidWidget.layout", {
+                    "id": modelData.id,
+                    "x": androidWidgetSlot.x,
+                    "y": androidWidgetSlot.y,
+                    "width": androidWidgetSlot.width,
+                    "height": androidWidgetSlot.height,
+                    "visible": androidWidgetSlot.visible,
+                    "minX": androidWidgetSlot.minX,
+                    "minY": androidWidgetSlot.minY,
+                    "maxX": androidWidgetSlot.maxX,
+                    "maxY": androidWidgetSlot.maxY,
+                    "layoutMode": springBoard.androidWidgetLayoutMode
+                })
+            }
+
+            Component.onCompleted: Qt.callLater(updateHostLayout)
+            onXChanged: Qt.callLater(updateHostLayout)
+            onYChanged: Qt.callLater(updateHostLayout)
+            onWidthChanged: Qt.callLater(updateHostLayout)
+            onHeightChanged: Qt.callLater(updateHostLayout)
+            onVisibleChanged: Qt.callLater(updateHostLayout)
+            onMinXChanged: Qt.callLater(updateHostLayout)
+            onMaxXChanged: Qt.callLater(updateHostLayout)
+            onMinYChanged: Qt.callLater(updateHostLayout)
+            onMaxYChanged: Qt.callLater(updateHostLayout)
         }
     }
 
