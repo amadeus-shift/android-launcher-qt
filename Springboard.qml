@@ -685,7 +685,6 @@ LauncherPage {
     ListView {
         id: listView
         anchors.fill: parent
-        visible: !springBoard.androidWidgetEditMode
         headerPositioning: mainView.backgroundOpacity === 1.0 ? ListView.OverlayHeader : ListView.InlineHeader
 
         onMovementEnded: {
@@ -717,7 +716,7 @@ LauncherPage {
             Binding {
                 target: springBoard
                 property: "phoneWidgetsPlaceholderTop"
-                value: editModePlaceholder.y + editModePlaceholder.height
+                value: springboardHeader.contentBottomY()
             }
 
             function contentBottomY() {
@@ -752,15 +751,17 @@ LauncherPage {
                 }
             }
 
-            Row {
+            Item {
                 id: springboardInputRow
                 width: parent.width
                 height: Math.max(flickable.height,
-                                 deleteButton.visible ? deleteButton.implicitHeight : 0)
+                                 Math.max(deleteButton.visible ? deleteButton.implicitHeight : 0,
+                                          widgetEditHelpText.implicitHeight))
 
                 Flickable {
                     id: flickable
                     width: parent.width - mainView.innerSpacing * 2
+                    visible: !springBoard.androidWidgetEditMode
                     property real minimumSearchHeight: mainView.largeFontSize * 2 +
                                                        mainView.componentSpacing +
                                                        mainView.innerSpacing
@@ -798,9 +799,24 @@ LauncherPage {
                     ScrollBar.vertical: ScrollBar {}
                 }
 
+                Label {
+                    id: widgetEditHelpText
+                    x: mainView.innerSpacing
+                    width: parent.width - mainView.innerSpacing * 2
+                    height: parent.height
+                    text: qsTr("Hold a widget to place it. Drag a widget to move it, or drag its lower corner to resize it. Tap empty space to finish arranging.")
+                    color: mainView.fontColor
+                    opacity: 0.8
+                    wrapMode: Text.WordWrap
+                    verticalAlignment: Text.AlignVCenter
+                    font.pointSize: mainView.smallFontSize
+                    visible: springBoard.androidWidgetEditMode
+                }
+
                 Button {
                     id: deleteButton
                     anchors.top: flickable.top
+                    anchors.right: parent.right
                     text: "<font color='#808080'>×</font>"
                     font.pointSize: mainView.largeFontSize * 2
                     flat: true
@@ -1479,21 +1495,6 @@ LauncherPage {
                 }
             }
         }
-    }
-
-    Label {
-        id: editModePlaceholder
-        x: mainView.innerSpacing
-        y: 0
-        width: springBoard.width - mainView.innerSpacing * 2
-        height: Math.max(springboardHeader.contentBottomY(), implicitHeight)
-        text: qsTr("Hold a widget to place it. Drag a widget to move it, or drag its lower corner to resize it. Tap empty space to finish arranging.")
-        color: mainView.fontColor
-        opacity: 0.8
-        wrapMode: Text.WordWrap
-        verticalAlignment: Text.AlignVCenter
-        font.pointSize: mainView.smallFontSize
-        visible: springBoard.androidWidgetEditMode
     }
 
     Item {
