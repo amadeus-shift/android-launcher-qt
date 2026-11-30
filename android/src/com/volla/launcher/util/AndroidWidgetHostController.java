@@ -37,6 +37,7 @@ public final class AndroidWidgetHostController {
     private static final String PREFERENCES = "android_widget_host";
     private static final String WIDGET_ORDER = "widget_order";
     private static final String WIDGET_LAYOUT_PREFIX = "widget_layout_";
+    private static final String WIDGET_VISIBILITY_PREFIX = "widget_visible_";
 
     private final Activity activity;
     private final AppWidgetManager appWidgetManager;
@@ -48,6 +49,7 @@ public final class AndroidWidgetHostController {
     private final Map<Integer, WidgetBounds> layoutBounds = new HashMap<>();
     private final Map<Integer, RectF> builtInWidgetBounds = new HashMap<>();
     private final Set<Integer> visibleWidgetIds = new HashSet<>();
+    private final Set<String> activeModalIds = new HashSet<>();
     private final SystemDispatcher.Listener dispatcherListener;
 
     private ViewGroup overlayRoot;
@@ -55,6 +57,7 @@ public final class AndroidWidgetHostController {
     private int pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID;
     private boolean listening;
     private boolean editMode;
+    private boolean activityResumed;
     private float pageOffsetDp;
     private String activeLayoutMode = "expanded";
 
@@ -69,6 +72,10 @@ public final class AndroidWidgetHostController {
                 runOnUiThread(this::launchPublicWidgetPicker);
             } else if ("volla.launcher.androidWidget.remove".equals(type)) {
                 runOnUiThread(() -> removeWidget(getInt(message, "id", -1)));
+            } else if ("volla.launcher.androidWidget.visibility".equals(type)) {
+                runOnUiThread(() -> updateWidgetVisibility(
+                        getInt(message, "id", -1),
+                        Boolean.TRUE.equals(message.get("visible"))));
             } else if ("volla.launcher.androidWidget.list".equals(type)) {
                 runOnUiThread(() -> dispatchWidgetList(
                         getString(message, "layoutMode", activeLayoutMode)));
@@ -80,6 +87,8 @@ public final class AndroidWidgetHostController {
                 runOnUiThread(() -> updateBuiltInWidgetBounds(message));
             } else if ("volla.launcher.androidWidget.pageOffset".equals(type)) {
                 runOnUiThread(() -> setPageOffset(getFloat(message, "x", 0f)));
+            } else if ("volla.launcher.androidWidget.modalVisibility".equals(type)) {
+                runOnUiThread(() -> updateModalVisibility(message));
             }
         };
         SystemDispatcher.addListener(dispatcherListener);
@@ -88,7 +97,9 @@ public final class AndroidWidgetHostController {
 
     public void onResume() {
         runOnUiThread(() -> {
+            activityResumed = true;
             attachOverlay();
+            updateOverlayVisibility();
             if (!listening) {
                 appWidgetHost.startListening();
                 listening = true;
@@ -99,6 +110,8 @@ public final class AndroidWidgetHostController {
 
     public void onPause() {
         runOnUiThread(() -> {
+            activityResumed = false;
+            updateOverlayVisibility();
             setEditMode(false);
             if (listening) {
                 appWidgetHost.stopListening();
@@ -177,6 +190,7 @@ public final class AndroidWidgetHostController {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         overlay.bringToFront();
+        updateOverlayVisibility();
         for (Integer widgetId : new ArrayList<>(widgetFrames.keySet())) {
             WidgetFrame frame = widgetFrames.get(widgetId);
             if (frame != null && frame.getParent() != overlay) {
@@ -266,7 +280,8 @@ public final class AndroidWidgetHostController {
                 .remove(legacyLayoutPreferenceKey(widgetId, "y"))
                 .remove(legacyLayoutPreferenceKey(widgetId, "width"))
                 .remove(legacyLayoutPreferenceKey(widgetId, "height"))
-                .apply();
+                .remove(widgetVisibilityPreferenceKey(widgetId));
+        commitPreferences(editor, "Android widget settings");
         appWidgetHost.deleteAppWidgetId(widgetId);
         List<Integer> order = readWidgetOrder();
         order.remove(Integer.valueOf(widgetId));
@@ -311,8 +326,8 @@ public final class AndroidWidgetHostController {
             builtInWidgetBounds.remove(widgetId);
             return;
         }
-        float left = dpToPixels(getInt(message, "x", 0));
-        float top = dpToPixels(getInt(message, "y", 0));
+        float left = dpToPixels(getInt(message, "x", 0) + contentOffsetDp(true));
+        float top = dpToPixels(getInt(message, "y", 0) + contentOffsetDp(false));
         float right = left + dpToPixels(getInt(message, "width", 0));
         float bottom = top + dpToPixels(getInt(message, "height", 0));
         builtInWidgetBounds.put(widgetId, new RectF(left, top, right, bottom));
@@ -335,29 +350,38 @@ public final class AndroidWidgetHostController {
             layoutMode = "expanded";
         }
         activeLayoutMode = layoutMode;
+        int offsetX = contentOffsetDp(true);
+        int offsetY = contentOffsetDp(false);
         WidgetBounds bounds = new WidgetBounds(
-                clamp(getInt(message, "minX", 0), 0, maxDimensionDp(true)),
-                clamp(getInt(message, "minY", 0), 0, maxDimensionDp(false)),
-                clamp(getInt(message, "maxX", maxDimensionDp(true)), 0,
-                        maxDimensionDp(true)),
-                clamp(getInt(message, "maxY", maxDimensionDp(false)), 0,
-                        maxDimensionDp(false)), layoutMode);
+                clamp(getInt(message, "minX", 0) + offsetX, 0,
+                        maxDimensionDp(true) + offsetX),
+                clamp(getInt(message, "minY", 0) + offsetY, 0,
+                        maxDimensionDp(false) + offsetY),
+                clamp(getInt(message, "maxX", maxDimensionDp(true)) + offsetX, 0,
+                        maxDimensionDp(true) + offsetX),
+                clamp(getInt(message, "maxY", maxDimensionDp(false)) + offsetY, 0,
+                        maxDimensionDp(false) + offsetY), layoutMode);
         bounds.right = Math.max(bounds.left, bounds.right);
         bounds.bottom = Math.max(bounds.top, bounds.bottom);
         layoutBounds.put(widgetId, bounds);
-        int width = Math.max(1, getInt(message, "width", provider.minWidth));
-        int height = Math.max(1, getInt(message, "height", provider.minHeight));
-        width = Math.min(width, Math.max(1, bounds.right - bounds.left));
-        height = Math.min(height, Math.max(1, bounds.bottom - bounds.top));
-        int x = clamp(getInt(message, "x", bounds.left), bounds.left,
+        int maxWidth = Math.max(1, bounds.right - bounds.left);
+        int maxHeight = Math.max(1, bounds.bottom - bounds.top);
+        int minWidth = Math.min(GRID_SIZE_DP * 4, maxWidth);
+        int minHeight = Math.min(GRID_SIZE_DP * 4, maxHeight);
+        int width = clamp(getInt(message, "width", provider.minWidth), minWidth, maxWidth);
+        int height = clamp(getInt(message, "height", provider.minHeight), minHeight, maxHeight);
+        int requestedX = getInt(message, "x", bounds.left - offsetX) + offsetX;
+        int requestedY = getInt(message, "y", bounds.top - offsetY) + offsetY;
+        int x = clamp(requestedX, bounds.left,
                 Math.max(bounds.left, bounds.right - width));
-        int y = clamp(getInt(message, "y", bounds.top), bounds.top,
+        int y = clamp(requestedY, bounds.top,
                 Math.max(bounds.top, bounds.bottom - height));
-        boolean layoutWasClamped = x != getInt(message, "x", 0) ||
-                y != getInt(message, "y", 0) ||
+        boolean layoutWasClamped = x - offsetX != getInt(message, "x", 0) ||
+                y - offsetY != getInt(message, "y", 0) ||
                 width != getInt(message, "width", provider.minWidth) ||
                 height != getInt(message, "height", provider.minHeight);
-        boolean visible = Boolean.TRUE.equals(message.get("visible"));
+        boolean visible = Boolean.TRUE.equals(message.get("visible")) &&
+                preferences.getBoolean(widgetVisibilityPreferenceKey(widgetId), true);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                 dpToPixels(width), dpToPixels(height), Gravity.TOP | Gravity.LEFT);
         params.leftMargin = dpToPixels(x);
@@ -367,7 +391,8 @@ public final class AndroidWidgetHostController {
         else visibleWidgetIds.remove(widgetId);
         ensureWidgetView(widgetId);
         updateWidgetSize(widgetId, width, height);
-        saveWidgetLayout(widgetId, x, y, width, height, layoutMode);
+        saveWidgetLayout(widgetId, x - offsetX, y - offsetY, width, height, layoutMode,
+                false);
         if (layoutWasClamped) {
             dispatchWidgetGeometry(widgetId, x, y, width, height);
         }
@@ -393,21 +418,27 @@ public final class AndroidWidgetHostController {
         if (params != null) return params;
         AppWidgetProviderInfo provider = appWidgetManager.getAppWidgetInfo(widgetId);
         WidgetBounds storedBounds = boundsFor(widgetId);
-        int screenWidth = maxDimensionDp(true);
-        int screenHeight = maxDimensionDp(false);
-        int left = clamp(storedBounds.left, 0, screenWidth);
-        int top = clamp(storedBounds.top, 0, screenHeight);
+        int offsetX = contentOffsetDp(true);
+        int offsetY = contentOffsetDp(false);
+        int screenWidth = maxDimensionDp(true) + offsetX;
+        int screenHeight = maxDimensionDp(false) + offsetY;
+        int left = clamp(storedBounds.left, offsetX, screenWidth);
+        int top = clamp(storedBounds.top, offsetY, screenHeight);
         int right = clamp(storedBounds.right, left, screenWidth);
         int bottom = clamp(storedBounds.bottom, top, screenHeight);
+        int maxWidth = Math.max(1, right - left);
+        int maxHeight = Math.max(1, bottom - top);
+        int minWidth = Math.min(GRID_SIZE_DP * 4, maxWidth);
+        int minHeight = Math.min(GRID_SIZE_DP * 4, maxHeight);
         int width = clamp(getSavedDimension(widgetId, "width",
-                provider != null ? Math.max(1, provider.minWidth) : 1, activeLayoutMode),
-                1, Math.max(1, right - left));
+                provider != null ? Math.max(1, provider.minWidth) : minWidth, activeLayoutMode),
+                minWidth, maxWidth);
         int height = clamp(getSavedDimension(widgetId, "height",
-                provider != null ? Math.max(1, provider.minHeight) : 1, activeLayoutMode),
-                1, Math.max(1, bottom - top));
-        int x = clamp(getSavedDimension(widgetId, "x", left, activeLayoutMode), left,
+                provider != null ? Math.max(1, provider.minHeight) : minHeight, activeLayoutMode),
+                minHeight, maxHeight);
+        int x = clamp(getSavedDimension(widgetId, "x", 0, activeLayoutMode) + offsetX, left,
                 Math.max(left, right - width));
-        int y = clamp(getSavedDimension(widgetId, "y", top, activeLayoutMode), top,
+        int y = clamp(getSavedDimension(widgetId, "y", 0, activeLayoutMode) + offsetY, top,
                 Math.max(top, bottom - height));
         FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(
                 dpToPixels(width), dpToPixels(height), Gravity.TOP | Gravity.LEFT);
@@ -418,15 +449,19 @@ public final class AndroidWidgetHostController {
 
     private void dispatchWidgetList(String layoutMode) {
         activeLayoutMode = "compact".equals(layoutMode) ? "compact" : "expanded";
-        List<Integer> widgetIds = readWidgetOrder();
+        List<Integer> persistedOrder = readWidgetOrder();
+        List<Integer> widgetIds = new ArrayList<>();
         int[] hostWidgetIds = appWidgetHost.getAppWidgetIds();
         Set<Integer> hostedIds = new HashSet<>();
         for (int id : hostWidgetIds) hostedIds.add(id);
+        for (Integer id : persistedOrder) {
+            if (hostedIds.contains(id)) widgetIds.add(id);
+        }
         for (int id : hostWidgetIds) {
+            if (!persistedOrder.contains(id)) persistedOrder.add(id);
             if (!widgetIds.contains(id)) widgetIds.add(id);
         }
-        widgetIds.removeIf(id -> !hostedIds.contains(id));
-        writeWidgetOrder(widgetIds);
+        writeWidgetOrderIfChanged(persistedOrder);
 
         List<Map<String, Object>> widgets = new ArrayList<>();
         for (Integer widgetId : widgetIds) {
@@ -450,6 +485,8 @@ public final class AndroidWidgetHostController {
             widget.put("y", getSavedDimension(widgetId, "y", 0, activeLayoutMode));
             widget.put("width", getSavedDimension(widgetId, "width", 0, activeLayoutMode));
             widget.put("height", getSavedDimension(widgetId, "height", 0, activeLayoutMode));
+            widget.put("visible", preferences.getBoolean(
+                    widgetVisibilityPreferenceKey(widgetId), true));
             widgets.add(widget);
         }
         Map<String, Object> response = new HashMap<>();
@@ -469,7 +506,8 @@ public final class AndroidWidgetHostController {
         if (encoded == null || encoded.isEmpty()) return order;
         for (String value : encoded.split(",")) {
             try {
-                order.add(Integer.parseInt(value));
+                int widgetId = Integer.parseInt(value);
+                if (!order.contains(widgetId)) order.add(widgetId);
             } catch (NumberFormatException error) {
                 Log.w(TAG, "Ignoring invalid persisted widget ID: " + value);
             }
@@ -483,7 +521,13 @@ public final class AndroidWidgetHostController {
             if (encoded.length() > 0) encoded.append(',');
             encoded.append(id);
         }
-        preferences.edit().putString(WIDGET_ORDER, encoded.toString()).apply();
+        commitPreferences(preferences.edit().putString(WIDGET_ORDER, encoded.toString()),
+                "Android widget order");
+    }
+
+    private void writeWidgetOrderIfChanged(List<Integer> order) {
+        List<Integer> currentOrder = readWidgetOrder();
+        if (!currentOrder.equals(order)) writeWidgetOrder(order);
     }
 
     private void setEditMode(boolean enabled) {
@@ -498,8 +542,35 @@ public final class AndroidWidgetHostController {
         SystemDispatcher.dispatch("volla.launcher.androidWidgetEditModeChanged", response);
     }
 
+    private void updateModalVisibility(Map message) {
+        String id = getString(message, "id", "");
+        if (id.isEmpty()) return;
+        if (Boolean.TRUE.equals(message.get("visible"))) activeModalIds.add(id);
+        else activeModalIds.remove(id);
+        updateOverlayVisibility();
+    }
+
+    private void updateWidgetVisibility(int widgetId, boolean visible) {
+        if (widgetId < 0 || appWidgetManager.getAppWidgetInfo(widgetId) == null) return;
+        commitPreferences(preferences.edit().putBoolean(
+                widgetVisibilityPreferenceKey(widgetId), visible),
+                "Android widget visibility");
+        if (visible) visibleWidgetIds.add(widgetId);
+        else visibleWidgetIds.remove(widgetId);
+        WidgetFrame frame = widgetFrames.get(widgetId);
+        if (frame != null) frame.setWidgetVisible(visible && pendingLayouts.containsKey(widgetId));
+        dispatchWidgetList(activeLayoutMode);
+    }
+
+    private void updateOverlayVisibility() {
+        if (overlay == null) return;
+        boolean visible = activityResumed && activeModalIds.isEmpty();
+        overlay.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible) overlay.bringToFront();
+    }
+
     private void saveWidgetLayout(int widgetId, int x, int y, int width, int height,
-                                  String layoutMode) {
+                                  String layoutMode, boolean persistImmediately) {
         SharedPreferences.Editor editor = preferences.edit()
                 .putInt(layoutPreferenceKey(widgetId, "x", layoutMode), x)
                 .putInt(layoutPreferenceKey(widgetId, "y", layoutMode), y)
@@ -511,7 +582,15 @@ public final class AndroidWidgetHostController {
                     .putInt(legacyLayoutPreferenceKey(widgetId, "width"), width)
                     .putInt(legacyLayoutPreferenceKey(widgetId, "height"), height);
         }
-        editor.apply();
+        if (persistImmediately) commitPreferences(editor, "Android widget layout");
+        else editor.apply();
+    }
+
+    private boolean commitPreferences(SharedPreferences.Editor editor, String description) {
+        if (editor.commit()) return true;
+        Log.e(TAG, "Failed to persist " + description);
+        dispatchError("Unable to save Android widget settings");
+        return false;
     }
 
     private int getSavedDimension(int widgetId, String dimension, int fallback,
@@ -545,9 +624,14 @@ public final class AndroidWidgetHostController {
         return WIDGET_LAYOUT_PREFIX + widgetId + "_" + dimension;
     }
 
+    private String widgetVisibilityPreferenceKey(int widgetId) {
+        return WIDGET_VISIBILITY_PREFIX + widgetId;
+    }
+
     private int maxDimensionDp(boolean horizontal) {
-        int pixels = overlayRoot == null ? 0
-                : horizontal ? overlayRoot.getWidth() : overlayRoot.getHeight();
+        View content = activity.findViewById(android.R.id.content);
+        int pixels = content == null ? 0
+                : horizontal ? content.getWidth() : content.getHeight();
         if (pixels <= 0) {
             pixels = horizontal
                     ? activity.getResources().getDisplayMetrics().widthPixels
@@ -556,11 +640,26 @@ public final class AndroidWidgetHostController {
         return Math.max(1, pixelsToDp(pixels));
     }
 
+    private int contentOffsetDp(boolean horizontal) {
+        View content = activity.findViewById(android.R.id.content);
+        if (content == null || overlayRoot == null) return 0;
+        int[] contentLocation = new int[2];
+        int[] overlayLocation = new int[2];
+        content.getLocationOnScreen(contentLocation);
+        overlayRoot.getLocationOnScreen(overlayLocation);
+        int offsetPixels = horizontal
+                ? contentLocation[0] - overlayLocation[0]
+                : contentLocation[1] - overlayLocation[1];
+        return pixelsToDp(offsetPixels);
+    }
+
     private WidgetBounds boundsFor(int widgetId) {
         WidgetBounds bounds = layoutBounds.get(widgetId);
         if (bounds != null) return bounds;
-        return new WidgetBounds(0, 0, maxDimensionDp(true), maxDimensionDp(false),
-                activeLayoutMode);
+        int left = contentOffsetDp(true);
+        int top = contentOffsetDp(false);
+        return new WidgetBounds(left, top, maxDimensionDp(true) + left,
+                maxDimensionDp(false) + top, activeLayoutMode);
     }
 
     private int dpToPixels(int dp) {
@@ -609,6 +708,8 @@ public final class AndroidWidgetHostController {
         private int startHeight;
         private boolean longPressTriggered;
         private boolean childTouchCancelled;
+        private boolean forwardingPageSwipe;
+        private MotionEvent pendingDownEvent;
         private final Runnable longPressRunnable = () -> {
             longPressTriggered = true;
             AndroidWidgetHostController.this.setEditMode(true);
@@ -660,23 +761,50 @@ public final class AndroidWidgetHostController {
         @Override
         public boolean dispatchTouchEvent(MotionEvent event) {
             int action = event.getActionMasked();
+            if (forwardingPageSwipe) {
+                dispatchTouchToContent(event);
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    forwardingPageSwipe = false;
+                    recyclePendingDownEvent();
+                }
+                return true;
+            }
             if (!editing) {
                 if (action == MotionEvent.ACTION_DOWN) {
+                    bringToFront();
                     captureGestureStart(event);
                     longPressTriggered = false;
                     childTouchCancelled = false;
+                    recyclePendingDownEvent();
+                    pendingDownEvent = MotionEvent.obtain(event);
                     postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout());
                 } else if (action == MotionEvent.ACTION_MOVE) {
                     int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
-                    if (Math.abs(event.getRawX() - startRawX) > touchSlop ||
-                            Math.abs(event.getRawY() - startRawY) > touchSlop) {
+                    float deltaX = event.getRawX() - startRawX;
+                    float deltaY = event.getRawY() - startRawY;
+                    if (Math.abs(deltaX) > touchSlop || Math.abs(deltaY) > touchSlop) {
                         removeCallbacks(longPressRunnable);
+                    }
+                    if (Math.abs(deltaX) > touchSlop &&
+                            Math.abs(deltaX) > Math.abs(deltaY) && pendingDownEvent != null) {
+                        cancelChildTouch(event);
+                        forwardingPageSwipe = true;
+                        dispatchTouchToContent(pendingDownEvent);
+                        dispatchTouchToContent(event);
+                        recyclePendingDownEvent();
+                        return true;
                     }
                 } else if (action == MotionEvent.ACTION_UP ||
                         action == MotionEvent.ACTION_CANCEL) {
                     removeCallbacks(longPressRunnable);
                 }
-                if (!editing) return super.dispatchTouchEvent(event);
+                if (!editing) {
+                    boolean handled = super.dispatchTouchEvent(event);
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        recyclePendingDownEvent();
+                    }
+                    return handled;
+                }
             }
             if (longPressTriggered && !childTouchCancelled) cancelChildTouch(event);
             if (action == MotionEvent.ACTION_DOWN) {
@@ -695,9 +823,29 @@ public final class AndroidWidgetHostController {
                 updateFromGesture(event);
                 persistCurrentLayout();
                 longPressTriggered = false;
+                recyclePendingDownEvent();
                 return true;
             }
             return true;
+        }
+
+        private void dispatchTouchToContent(MotionEvent source) {
+            View content = activity.findViewById(android.R.id.content);
+            if (content == null || !content.isShown()) return;
+            int[] location = new int[2];
+            content.getLocationOnScreen(location);
+            MotionEvent forwarded = MotionEvent.obtain(source);
+            forwarded.setLocation(source.getRawX() - location[0],
+                    source.getRawY() - location[1]);
+            content.dispatchTouchEvent(forwarded);
+            forwarded.recycle();
+        }
+
+        private void recyclePendingDownEvent() {
+            if (pendingDownEvent != null) {
+                pendingDownEvent.recycle();
+                pendingDownEvent = null;
+            }
         }
 
         private void captureGestureStart(MotionEvent event) {
@@ -731,16 +879,18 @@ public final class AndroidWidgetHostController {
                 if ((provider.resizeMode & AppWidgetProviderInfo.RESIZE_HORIZONTAL) != 0) {
                     WidgetBounds bounds = boundsFor(widgetId);
                     int maxWidth = Math.max(1, bounds.right - startX);
-                    int minWidth = Math.min(maxWidth, provider.minResizeWidth > 0
-                            ? provider.minResizeWidth : provider.minWidth);
+                    int minWidth = Math.min(maxWidth, Math.max(GRID_SIZE_DP * 4,
+                            provider.minResizeWidth > 0
+                                    ? provider.minResizeWidth : provider.minWidth));
                     width = snapToGrid(startX + startWidth + deltaX, 0,
                             startX + minWidth, startX + maxWidth) - startX;
                 }
                 if ((provider.resizeMode & AppWidgetProviderInfo.RESIZE_VERTICAL) != 0) {
                     WidgetBounds bounds = boundsFor(widgetId);
                     int maxHeight = Math.max(1, bounds.bottom - startY);
-                    int minHeight = Math.min(maxHeight, provider.minResizeHeight > 0
-                            ? provider.minResizeHeight : provider.minHeight);
+                    int minHeight = Math.min(maxHeight, Math.max(GRID_SIZE_DP * 4,
+                            provider.minResizeHeight > 0
+                                    ? provider.minResizeHeight : provider.minHeight));
                     height = snapToGrid(startY + startHeight + deltaY, 0,
                             startY + minHeight, startY + maxHeight) - startY;
                 }
@@ -766,8 +916,9 @@ public final class AndroidWidgetHostController {
             int width = pixelsToDp(getWidth());
             int height = pixelsToDp(getHeight());
             pendingLayouts.put(widgetId, params);
-            saveWidgetLayout(widgetId, x, y, width, height,
-                    boundsFor(widgetId).layoutMode);
+            saveWidgetLayout(widgetId, x - contentOffsetDp(true),
+                    y - contentOffsetDp(false), width, height,
+                    boundsFor(widgetId).layoutMode, true);
             updateWidgetSize(widgetId, width, height);
             dispatchWidgetGeometry(widgetId, x, y, width, height);
         }
@@ -866,8 +1017,8 @@ public final class AndroidWidgetHostController {
     private void dispatchWidgetGeometry(int widgetId, int x, int y, int width, int height) {
         Map<String, Object> response = new HashMap<>();
         response.put("id", widgetId);
-        response.put("x", x);
-        response.put("y", y);
+        response.put("x", x - contentOffsetDp(true));
+        response.put("y", y - contentOffsetDp(false));
         response.put("width", width);
         response.put("height", height);
         response.put("layoutMode", boundsFor(widgetId).layoutMode);

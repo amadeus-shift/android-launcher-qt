@@ -494,8 +494,12 @@
         <translation>Android-Widget hinzufügen</translation>
     </message>
     <message>
-        <source>Long press to arrange widgets</source>
-        <translation>Lange drücken, um Widgets anzuordnen</translation>
+        <source>Hold a widget to place it. Drag a widget to move it, or drag its lower corner to resize it. Tap empty space to finish arranging.</source>
+        <translation>Halte ein Widget gedrückt, um es zu platzieren. Ziehe ein Widget zum Verschieben oder seine untere Ecke zum Skalieren. Tippe auf freien Platz, um die Anordnung zu beenden.</translation>
+    </message>
+    <message>
+        <source>Widget arrangement instructions</source>
+        <translation>Anleitung zur Widget-Anordnung</translation>
     </message>
     <message>
         <source>Unable to open Android widget picker</source>
@@ -508,6 +512,10 @@
     <message>
         <source>Unable to configure the selected widget</source>
         <translation>Das ausgewählte Widget konnte nicht konfiguriert werden</translation>
+    </message>
+    <message>
+        <source>Unable to save Android widget settings</source>
+        <translation>Android-Widget-Einstellungen konnten nicht gespeichert werden</translation>
     </message>
     <message>
         <location filename="../Settings.qml" line="66"/>
@@ -825,8 +833,8 @@
 <context>
     <name>Springboard</name>
     <message>
-        <source>Long-press an Android widget or hold the Widgets button in settings to arrange. Drag a widget to move it; drag its lower-right corner to resize it. Tap empty space to finish.</source>
-        <translation>Halte ein Android-Widget oder die Schaltfläche „Widgets“ in den Einstellungen gedrückt, um die Anordnung zu starten. Ziehe ein Widget zum Verschieben oder seine untere rechte Ecke zum Skalieren. Tippe auf freien Platz, um die Anordnung zu beenden.</translation>
+        <source>Hold a widget to place it. Drag a widget to move it, or drag its lower corner to resize it. Tap empty space to finish arranging.</source>
+        <translation>Halte ein Widget gedrückt, um es zu platzieren. Ziehe ein Widget zum Verschieben oder seine untere Ecke zum Skalieren. Tippe auf freien Platz, um die Anordnung zu beenden.</translation>
     </message>
     <message>
         <location filename="../Springboard.qml" line="25"/>

@@ -118,6 +118,7 @@ LauncherPage {
                                 console.log("Settings | Unknown theme selected: " + mainView.theme)
                             }
                         }
+
                     }
                     HighlightButton {
                         id: darkModeOption
@@ -504,6 +505,14 @@ LauncherPage {
                     property var backgroundColor: "#292929"
                     property bool definePasswordMode: false
                     property bool isPasswordSet: false
+
+                    onClosed: AN.SystemDispatcher.dispatch(
+                                  "volla.launcher.androidWidget.modalVisibility",
+                                  {"id": "settings-password", "visible": false})
+
+                    onAboutToShow: AN.SystemDispatcher.dispatch(
+                                       "volla.launcher.androidWidget.modalVisibility",
+                                       {"id": "settings-password", "visible": true})
 
                     onOpened: {
                         passwordField.text = ""
@@ -1545,7 +1554,6 @@ LauncherPage {
                     property bool menuState: false
                     property var checkboxes: new Array
                     property int builtInCheckboxCount: widgetsSettingsItem.defaultWidgets.length
-                    property bool widgetButtonLongPress: false
                     property var androidWidgets: []
 
                     HighlightButton {
@@ -1563,6 +1571,27 @@ LauncherPage {
                             } else {
                                 console.log("Settings | Will destroy checkboxes")
                                 widgetsSettingsItemColumn.destroyCheckboxes()
+                            }
+                        }
+
+                        Button {
+                            id: widgetsDescriptionButton
+                            anchors.right: parent.right
+                            topPadding: mainView.innerSpacing / 2
+                            rightPadding: mainView.innerSpacing
+                            leftPadding: mainView.innerSpacing
+                            flat: true
+                            text: "<font color='#808080'>ⓘ</font>"
+                            font.pointSize: mainView.mediumFontSize
+                            visible: widgetsSettingsItemColumn.menuState
+                            Accessible.name: qsTr("Widget arrangement instructions")
+                            onClicked: {
+                                infoDialog.backgroundColor =
+                                        mainView.fontColor.toString() === "#ffffff" ||
+                                        mainView.fontColor.toString() === "white"
+                                        ? "#292929" : "#CCCCCC"
+                                infoDialog.dialogDescritpion = qsTr("Hold a widget to place it. Drag a widget to move it, or drag its lower corner to resize it. Tap empty space to finish arranging.")
+                                infoDialog.open()
                             }
                         }
                     }
@@ -1593,27 +1622,11 @@ LauncherPage {
                             border.color: Universal.foreground
                             border.width: 1
                         }
-                        Accessible.description: qsTr("Long press to arrange widgets")
-                        onPressed: {
-                            androidWidgetButtonBackground.color = mainView.accentColor
-                            widgetsSettingsItemColumn.widgetButtonLongPress = false
-                        }
+                        onPressed: androidWidgetButtonBackground.color = mainView.accentColor
                         onReleased: androidWidgetButtonBackground.color = "transparent"
                         onCanceled: androidWidgetButtonBackground.color = "transparent"
-                        onPressAndHold: {
-                            widgetsSettingsItemColumn.widgetButtonLongPress = true
-                            if (widgetsSettingsItemColumn.androidWidgets.length === 0) return
-                            AN.SystemDispatcher.dispatch(
-                                        "volla.launcher.androidWidget.editMode",
-                                        {"enabled": true})
-                            mainView.currentIndex = mainView.swipeIndex.Springboard
-                        }
                         onClicked: {
                             androidWidgetButtonBackground.color = "transparent"
-                            if (widgetsSettingsItemColumn.widgetButtonLongPress) {
-                                widgetsSettingsItemColumn.widgetButtonLongPress = false
-                                return
-                            }
                             AN.SystemDispatcher.dispatch(
                                         "volla.launcher.androidWidget.add", {})
                         }
@@ -1652,7 +1665,7 @@ LauncherPage {
                             var properties = {
                                 "actionId": "android-widget:" + widgets[i].id,
                                 "text": widgets[i].label,
-                                "checked": true,
+                                "checked": widgets[i].visible !== false,
                                 "labelFontSize": mainView.mediumFontSize,
                                 "circleSize": mainView.largeFontSize,
                                 "leftPadding": mainView.innerSpacing,
@@ -1660,7 +1673,6 @@ LauncherPage {
                                 "bottomPadding": mainView.innerSpacing / 2,
                                 "topPadding": mainView.innerSpacing / 2,
                                 "hasRemoveButton": true,
-                                "isToggle": true,
                                 "accentColor": mainView.accentColor,
                                 "fontFamilyName": regularFont.name
                             }
@@ -1690,6 +1702,16 @@ LauncherPage {
 
                     function updateSettings(actionId, active) {
                         console.log("Settings | Update settings for " + actionId + ", " + active)
+                        var action = String(actionId)
+                        if (action.indexOf("android-widget:") === 0) {
+                            var widgetId = parseInt(action.substring(
+                                                       "android-widget:".length), 10)
+                            if (isNaN(widgetId)) return
+                            AN.SystemDispatcher.dispatch(
+                                        "volla.launcher.androidWidget.visibility",
+                                        {"id": widgetId, "visible": active})
+                            return
+                        }
 
                         switch (actionId) {
                             case 0:
@@ -1731,6 +1753,9 @@ LauncherPage {
                                 break
                             case "Unable to configure the selected widget":
                                 errorMessage = qsTr("Unable to configure the selected widget")
+                                break
+                            case "Unable to save Android widget settings":
+                                errorMessage = qsTr("Unable to save Android widget settings")
                                 break
                             }
                             mainView.showToast(errorMessage)
@@ -2162,6 +2187,13 @@ LauncherPage {
         property var backgroundColor: "#292929"
         property var dialogDescritpion: ""
 
+        onAboutToShow: AN.SystemDispatcher.dispatch(
+                      "volla.launcher.androidWidget.modalVisibility",
+                      {"id": "settings-info", "visible": true})
+        onClosed: AN.SystemDispatcher.dispatch(
+                      "volla.launcher.androidWidget.modalVisibility",
+                      {"id": "settings-info", "visible": false})
+
         background: Rectangle {
             anchors.fill: parent
             color: infoDialog.backgroundColor
@@ -2223,6 +2255,12 @@ LauncherPage {
         x: (parent.width - width) / 2
         y: (parent.height - height) / 3
         modal: true
+        onAboutToShow: AN.SystemDispatcher.dispatch(
+                      "volla.launcher.androidWidget.modalVisibility",
+                      {"id": "settings-color", "visible": true})
+        onClosed: AN.SystemDispatcher.dispatch(
+                      "volla.launcher.androidWidget.modalVisibility",
+                      {"id": "settings-color", "visible": false})
         background: Rectangle {
             color: Universal.background
             radius: mainView.innerSpacing / 2

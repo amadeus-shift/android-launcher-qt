@@ -79,7 +79,8 @@ ApplicationWindow {
         id: mainView
         anchors.fill: parent
         currentIndex: 2
-        interactive: true
+        property bool androidWidgetEditMode: false
+        interactive: !androidWidgetEditMode
 
         background: Item {
             id: background
