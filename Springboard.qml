@@ -298,7 +298,10 @@ LauncherPage {
     }
 
     function builtInWidgetSafeMinY() {
-        return phoneWidgetsPlaceholderTop + mainView.innerSpacing
+        var instructionBottom = widgetEditHelpText.mapToItem(
+                    springBoard, 0, 0).y + widgetEditHelpText.height
+        return Math.max(phoneWidgetsPlaceholderTop, instructionBottom) +
+                mainView.innerSpacing
     }
 
     function builtInWidgetSafeMaxY() {
@@ -716,7 +719,10 @@ LauncherPage {
             Binding {
                 target: springBoard
                 property: "phoneWidgetsPlaceholderTop"
-                value: springboardHeader.contentBottomY()
+                value: Math.max(
+                           springboardHeader.contentBottomY(),
+                           widgetEditHelpText.mapToItem(
+                               springBoard, 0, 0).y + widgetEditHelpText.height)
             }
 
             function contentBottomY() {
@@ -2305,10 +2311,7 @@ LauncherPage {
             id: androidWidgetSlot
             property real minX: springBoard.phoneAndroidWidgetMargin
             property real maxX: springBoard.width - springBoard.phoneAndroidWidgetMargin
-            property real minY: springBoard.compactWidgetLayout
-                                ? springBoard.phoneAndroidWidgetStartY()
-                                : springBoard.phoneWidgetsPlaceholderTop +
-                                  mainView.innerSpacing
+            property real minY: springBoard.builtInWidgetSafeMinY()
             property real maxY: springBoard.widgetSafeBottomY()
             property real availableWidth: Math.max(1, maxX - minX)
             property real availableHeight: Math.max(1, maxY - minY)
